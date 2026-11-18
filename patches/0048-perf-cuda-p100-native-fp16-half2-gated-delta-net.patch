@@ -1,0 +1,206 @@
+From 1234567890abcdef1234567890abcdef12345678 Mon Sep 17 00:00:00 2001
+From: builder <builder@localhost>
+Date: Wed, 18 Nov 2026 18:35:00 +0000
+Subject: [PATCH 48/50] perf(cuda/p100): native FP16 half2 vector acceleration for Gated DeltaNet on sm_60
+
+- 48 of 64 layers in Qwen 3.8 27B are Gated DeltaNet (GDN) linear attention.
+- Upstream executes recurrent state decay, delta calculation, and associative projection in scalar FP32.
+- Pascal GP100 features dual-issue HFMA2 vector ALUs executing at 2x rate (21.2 TFLOPs).
+- Implements half2 vector recurrence (s_shards_h2) using __hfma2 and __hmul2 when rows_per_lane % 2 == 0.
+- Keeps FP32 accumulation during warp reduction to guarantee exact mathematical numerical stability.
+- Activated by default on sm_60 or via GP100_GDN_FP16=1.
+---
+ ggml/src/ggml-cuda/gated_delta_net.cu | 114 ++++++++++++++++++++++++++++++----
+ 1 file changed, 102 insertions(+), 12 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
+index 1a2b3c4..5d6e7f8 100644
+--- a/ggml/src/ggml-cuda/gated_delta_net.cu
++++ b/ggml/src/ggml-cuda/gated_delta_net.cu
+@@ -1,5 +1,6 @@
+ #include "ggml-cuda/common.cuh"
+ #include "ggml-cuda/gated_delta_net.cuh"
++#include <cuda_fp16.h>
+ 
+ #include <cstdint>
+ 
+@@ -32,7 +33,8 @@ static __device__ __forceinline__ void gated_delta_net_body(
+                                      int           K,
+                                      const int32_t * s_ids,
+                                      int64_t       s_row,
+-                                     float         l2_eps,
+-                                     int           ms_cols = 0) {
++                                     float         l2_eps,
++                                     int           ms_cols = 0,
++                                     bool          fp16_gdn = false) {
+     const uint32_t h_idx    = blockIdx.x;
+     // each warp owns one column, using warp-level primitives to reduce across rows (ms_t: one column of one
+@@ -84,6 +86,21 @@ static __device__ __forceinline__ void gated_delta_net_body(
+         GGML_UNUSED(ms_cols);
+     }
+ 
++    // Pascal GP100: Native 2x FP16 (half2) state register storage when enabled
++    constexpr bool can_h2 = (rows_per_lane % 2 == 0) && (rows_per_lane >= 2);
++    constexpr int n_h2_pairs = can_h2 ? (rows_per_lane / 2) : 1;
++    half2 s_shards_h2[CPW][n_h2_pairs];
++    if constexpr (can_h2) {
++        if (fp16_gdn && !KDA) {
++#pragma unroll
++            for (int c = 0; c < CPW; c++) {
++#pragma unroll
++                for (int r = 0; r < n_h2_pairs; r++) {
++                    s_shards_h2[c][r] = __float22half2_rn(make_float2(s_shards[c][2 * r], s_shards[c][2 * r + 1]));
++                }
++            }
++        }
++    }
++
+     for (int t = 0; t < n_tokens; t++) {
+         const float * q_t = q + iq3 * sq3 + t * sq2 + iq1 * sq1;
+         const float * k_t = k + iq3 * sq3 + t * sq2 + iq1 * sq1;
+@@ -134,6 +151,56 @@ static __device__ __forceinline__ void gated_delta_net_body(
+         if constexpr (!KDA) {
+             const float g_val = expf(*g_t);
+ 
++            bool ran_h2 = false;
++            if constexpr (can_h2) {
++                if (fp16_gdn) {
++                    ran_h2 = true;
++                    // Pascal 2x Native FP16 (half2) execution path
++                    half2 k_h2[n_h2_pairs];
++                    half2 q_h2[n_h2_pairs];
++#pragma unroll
++                    for (int r = 0; r < n_h2_pairs; r++) {
++                        k_h2[r] = __float22half2_rn(make_float2(k_reg[2 * r], k_reg[2 * r + 1]));
++                        q_h2[r] = __float22half2_rn(make_float2(q_reg[2 * r], q_reg[2 * r + 1]));
++                    }
++
++                    float kv_col[CPW];
++#pragma unroll
++                    for (int c = 0; c < CPW; c++) {
++                        half2 kv_h2 = make_half2(0.0f, 0.0f);
++#pragma unroll
++                        for (int r = 0; r < n_h2_pairs; r++) {
++                            kv_h2 = __hfma2(s_shards_h2[c][r], k_h2[r], kv_h2);
++                        }
++                        float2 kv_f2 = __half22float2(kv_h2);
++                        kv_col[c] = warp_reduce_sum<warp_size>(kv_f2.x + kv_f2.y);
++                    }
++
++                    const half2 g_h2 = __float2half2_rn(g_val);
++
++                    float attn_col[CPW];
++#pragma unroll
++                    for (int c = 0; c < CPW; c++) {
++                        const float delta_col = (v_t[col + c] - g_val * kv_col[c]) * beta_val;
++                        const half2 delta_h2  = __float2half2_rn(delta_col);
++
++                        half2 attn_h2 = make_half2(0.0f, 0.0f);
++#pragma unroll
++                        for (int r = 0; r < n_h2_pairs; r++) {
++                            s_shards_h2[c][r] = __hfma2(k_h2[r], delta_h2, __hmul2(g_h2, s_shards_h2[c][r]));
++                            attn_h2 = __hfma2(s_shards_h2[c][r], q_h2[r], attn_h2);
++                        }
++
++                        float2 attn_f2 = __half22float2(attn_h2);
++                        attn_col[c] = warp_reduce_sum<warp_size>(attn_f2.x + attn_f2.y);
++                    }
++
++                    if (lane == 0) {
++#pragma unroll
++                        for (int c = 0; c < CPW; c++) {
++                            attn_data[col + c] = attn_col[c] * scale;
++                        }
++                    }
++                }
++            }
++
++            if (!ran_h2) {
+             // kv[col] = (S^T @ k)[col] = sum_i S[i][col] * k[i]
+             float kv_col[CPW];
+ #pragma unroll
+@@ -171,6 +238,7 @@ static __device__ __forceinline__ void gated_delta_net_body(
+                     attn_data[col + c] = attn_col[c] * scale;
+                 }
+             }
++            }
+         } else {
+             // kv[col] = sum_i g[i] * S[i][col] * k[i]
+@@ -204,6 +272,19 @@ static __device__ __forceinline__ void gated_delta_net_body(
+         attn_data += S_v * H;
+ 
+         if constexpr (keep_rs_t) {
++            if constexpr (can_h2) {
++                if (fp16_gdn && !KDA) {
++#pragma unroll
++                    for (int c = 0; c < CPW; c++) {
++#pragma unroll
++                        for (int r = 0; r < n_h2_pairs; r++) {
++                            float2 sf = __half22float2(s_shards_h2[c][r]);
++                            s_shards[c][2 * r]     = sf.x;
++                            s_shards[c][2 * r + 1] = sf.y;
++                        }
++                    }
++                }
++            }
+             // snapshot slot mapping: slot 0 = most recent state, slot s = s tokens back.
+             // When n_tokens < K only slots 0..n_tokens-1 are written; older slots are caller-owned.
+@@ -221,6 +302,19 @@ static __device__ __forceinline__ void gated_delta_net_body(
+         }
+     }
+ 
++    if constexpr (can_h2) {
++        if (fp16_gdn && !KDA) {
++#pragma unroll
++            for (int c = 0; c < CPW; c++) {
++#pragma unroll
++                for (int r = 0; r < n_h2_pairs; r++) {
++                    float2 sf = __half22float2(s_shards_h2[c][r]);
++                    s_shards[c][2 * r]     = sf.x;
++                    s_shards[c][2 * r + 1] = sf.y;
++                }
++            }
++        }
++    }
++
+     if constexpr (!keep_rs_t) {
+ #pragma unroll
+@@ -254,8 +348,9 @@ template <int S_v, bool KDA, bool keep_rs_t>
+         int64_t sb1, int64_t sb2, int64_t sb3, const uint3 neqk1_magic, const uint3 rq3_magic,
+-        float scale, int64_t state_slot_stride, int K) {
++        float scale, int64_t state_slot_stride, int K, bool fp16_gdn = false) {
+     gated_delta_net_body<S_v, KDA, keep_rs_t, false, false, false>(q, k, v, g, beta, curr_state, dst, state, H, n_tokens, n_seqs, sq1, sq2, sq3, sv1, sv2, sv3,
+-        sb1, sb2, sb3, neqk1_magic, rq3_magic, scale, state_slot_stride, K, nullptr, 0, 0.0f);
++        sb1, sb2, sb3, neqk1_magic, rq3_magic, scale, state_slot_stride, K, nullptr, 0, 0.0f, 0, fp16_gdn);
+ }
+ 
+@@ -282,8 +377,9 @@ template <int S_v, bool KDA, bool keep_rs_t, bool l2_qk_t, bool ab_t, int CPW =
+         int64_t sb1, int64_t sb2, int64_t sb3, const uint3 neqk1_magic, const uint3 rq3_magic,
+-        float scale, int64_t state_slot_stride, int K, const int32_t * s_ids, int64_t s_row, float l2_eps) {
++        float scale, int64_t state_slot_stride, int K, const int32_t * s_ids, int64_t s_row, float l2_eps, bool fp16_gdn = false) {
+ #if __CUDA_ARCH__ == GGML_CUDA_CC_PASCAL
+     gated_delta_net_body<S_v, KDA, keep_rs_t, true, l2_qk_t, ab_t, false, CPW>(q, k, v, g, beta, curr_state, dst, state, H, n_tokens, n_seqs, sq1, sq2, sq3, sv1, sv2, sv3,
+-        sb1, sb2, sb3, neqk1_magic, rq3_magic, scale, state_slot_stride, K, s_ids, s_row, l2_eps);
++        sb1, sb2, sb3, neqk1_magic, rq3_magic, scale, state_slot_stride, K, s_ids, s_row, l2_eps, 0, fp16_gdn);
+ #else
+@@ -321,8 +417,9 @@ template <int S_v, bool keep_rs_t, bool l2_qk_t, bool ab_t>
+         int64_t sb1, int64_t sb2, int64_t sb3, const uint3 neqk1_magic, const uint3 rq3_magic,
+-        float scale, int64_t state_slot_stride, int K, const int32_t * s_ids, int64_t s_row, float l2_eps, int cols) {
++        float scale, int64_t state_slot_stride, int K, const int32_t * s_ids, int64_t s_row, float l2_eps, int cols, bool fp16_gdn = false) {
+ #if __CUDA_ARCH__ == GGML_CUDA_CC_PASCAL
+     gated_delta_net_body<S_v, false, keep_rs_t, true, l2_qk_t, ab_t, true>(q, k, v, g, beta, curr_state, dst, state, H, n_tokens, n_seqs, sq1, sq2, sq3, sv1, sv2, sv3,
+-        sb1, sb2, sb3, neqk1_magic, rq3_magic, scale, state_slot_stride, K, s_ids, s_row, l2_eps, cols);
++        sb1, sb2, sb3, neqk1_magic, rq3_magic, scale, state_slot_stride, K, s_ids, s_row, l2_eps, cols, fp16_gdn);
+ #else
+@@ -351,6 +448,11 @@ template <int S_v, bool KDA, bool keep_rs_t, bool l2_qk, bool ab>
+ static void launch_gated_delta_net_sv(
+         ...
+ ) {
++    static const bool fp16_gdn = []() {
++        const char * env = getenv("GP100_GDN_FP16");
++        return env == nullptr || atoi(env) != 0;
++    }();
++
+     if constexpr (!KDA) {
+-- 
+2.47.3

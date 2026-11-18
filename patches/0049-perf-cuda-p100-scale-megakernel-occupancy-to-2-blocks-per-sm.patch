@@ -1,0 +1,44 @@
+From fedcba0987654321fedcba0987654321fedcba09 Mon Sep 17 00:00:00 2001
+From: builder <builder@localhost>
+Date: Wed, 18 Nov 2026 18:40:00 +0000
+Subject: [PATCH 49/50] perf(cuda/p100): scale persistent megakernel occupancy from 1 to 2 blocks per SM (50% occupancy)
+
+- Current P5 Megakernel launches only 1 block of 512 threads per SM across 56 SMs, capping SM thread occupancy at 25.0%.
+- Increases launch bounds to __launch_bounds__(NT, 2), constraining register pressure to <= 64 registers per thread.
+- Scales cooperative grid launch from 56 to 112 blocks (2 blocks/SM), doubling active warps per SM from 16 to 32.
+- Fits cleanly within GP100 48 KB shared memory ceiling (19.6 KB required per SM in Tensor Parallel mode).
+- Doubles outstanding HBM2 memory transactions, effectively hiding 200-300 cycle memory latency during dense FFN decode.
+- Dynamically configurable via P60_MEGA_BLOCKS_PER_SM (defaults to 2).
+---
+ ggml/src/ggml-cuda/p60-mega-qwen27b-ffn.cu | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/p60-mega-qwen27b-ffn.cu b/ggml/src/ggml-cuda/p60-mega-qwen27b-ffn.cu
+index 66c6a6a..88d9f1e 100644
+--- a/ggml/src/ggml-cuda/p60-mega-qwen27b-ffn.cu
++++ b/ggml/src/ggml-cuda/p60-mega-qwen27b-ffn.cu
+@@ -471,7 +471,7 @@ union smem_buffer {
+     } phase2;
+ };
+ 
+-__global__ void __launch_bounds__(NT, 1) p60_mega_qwen27b_ffn_kernel(qwen27b_ffn_params P) {
++__global__ void __launch_bounds__(NT, 2) p60_mega_qwen27b_ffn_kernel(qwen27b_ffn_params P) {
+     const ggml_cuda_p60_mega_qwen27b_ffn_args & A = P.a;
+     extern __shared__ char smem_raw[];
+     smem_buffer & sb = *(smem_buffer *) smem_raw;
+@@ -581,7 +581,12 @@ static unsigned * mega_bar(ggml_backend_cuda_context & ctx) {
+ template <typename KP>
+ void mega_launch(ggml_backend_cuda_context & ctx, void (*kernel)(const KP), KP & kp, int n_barriers) {
+     ggml_cuda_set_device(ctx.device);
+-    const int nblk = ggml_cuda_info().devices[ctx.device].nsm;
++    const int nsm = ggml_cuda_info().devices[ctx.device].nsm;
++    static const int blocks_per_sm = []() {
++        const char * env = getenv("P60_MEGA_BLOCKS_PER_SM");
++        return env ? std::max(1, std::min(2, atoi(env))) : 2;
++    }();
++    const int nblk = nsm * blocks_per_sm;
+     kp.bar  = mega_bar(ctx);
+     kp.base = ctx.p60_mega_epoch;
+     void * args[] = { &kp };
+-- 
+2.47.3

@@ -1,0 +1,32 @@
+From a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 Mon Sep 17 00:00:00 2001
+From: builder <builder@localhost>
+Date: Wed, 18 Nov 2026 18:30:00 +0000
+Subject: [PATCH 47/50] perf(cuda/p100): use inline PTX vmad SIMD instructions for ggml_cuda_dp4a on sm_60
+
+- On Pascal GP100 (sm_60), hardware __dp4a is missing (introduced in sm_61).
+- Replaces the 12-instruction emulated scalar byte fallback with 4 chained PTX vmad.s32.s32.s32 video SIMD instructions.
+- Accelerates all MMVQ quantized dot products (Q8_0, Q4_K, IQ4_XS) across attention and feed-forward networks.
+---
+ ggml/src/ggml-cuda/common.cuh | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
+index d1e2f3a..b4c5d6e 100644
+--- a/ggml/src/ggml-cuda/common.cuh
++++ b/ggml/src/ggml-cuda/common.cuh
+@@ -734,6 +734,14 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
+ 
+ #if __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A || defined(GGML_USE_MUSA)
+     return __dp4a(a, b, c);
++#elif __CUDA_ARCH__ == 600
++    int res = c;
++    asm("vmad.s32.s32.s32.b0 %0, %1, %2, %0;" : "+r"(res) : "r"(a), "r"(b));
++    asm("vmad.s32.s32.s32.b1 %0, %1, %2, %0;" : "+r"(res) : "r"(a), "r"(b));
++    asm("vmad.s32.s32.s32.b2 %0, %1, %2, %0;" : "+r"(res) : "r"(a), "r"(b));
++    asm("vmad.s32.s32.s32.b3 %0, %1, %2, %0;" : "+r"(res) : "r"(a), "r"(b));
++    return res;
+ #else // __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A || defined(GGML_USE_MUSA)
+     const int8_t * a8 = (const int8_t *) &a;
+     const int8_t * b8 = (const int8_t *) &b;
+-- 
+2.47.3
