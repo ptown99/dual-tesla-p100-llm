@@ -662,6 +662,83 @@
           "draft_acc_pct": 84.3
         }
       ]
+    },
+    "qwen38_27b_dense_baseline_sm60_opt": {
+      "date": "2026-11-18",
+      "service": "llama-qwen38-27b-dense.service",
+      "model": "Qwen3.8-27B-UD-IQ4_XS.gguf",
+      "architecture": "sm_60 (Dual Tesla P100-PCIE-16GB)",
+      "context_window": 262144,
+      "kv_quant": "Q8_0",
+      "speculative_decoding": "Disabled (Pure Dense Baseline, draft_n=0)",
+      "optimizations": [
+        "P5 Persistent Cooperative Megakernel (nodes 60-66 fused)",
+        "2-Block Cooperative Occupancy Scaling (P60_MEGA_BLOCKS_PER_SM=2, 112 blocks grid)",
+        "Dynamic SMEM Allocation (9,792 B in TP=2 mode to fit within 64 KB GP100 SM limit)",
+        "Zero Stack Spilling at 64 registers/thread (__launch_bounds__(NT, 2))",
+        "PCIe P2P Direct AllReduce (56 blocks, 10-11 us transfer latency)"
+      ],
+      "results": {
+        "avg_client_e2e_tps": 24.14,
+        "avg_engine_eval_tps": 31.94,
+        "peak_engine_eval_tps": 31.99,
+        "prompts": [
+          {
+            "name": "Navier-Stokes momentum equation derivation",
+            "tokens": 128,
+            "elapsed_s": 5.4,
+            "e2e_tps": 23.68,
+            "engine_tps": 31.96,
+            "ttft_ms": 1397.4,
+            "draft_n": 0
+          },
+          {
+            "name": "FEM Galerkin vs Petrov-Galerkin",
+            "tokens": 128,
+            "elapsed_s": 5.24,
+            "e2e_tps": 24.41,
+            "engine_tps": 31.99,
+            "ttft_ms": 1268.9,
+            "draft_n": 0
+          },
+          {
+            "name": "Eigenvalues 3x3 symmetric stress tensor",
+            "tokens": 128,
+            "elapsed_s": 5.26,
+            "e2e_tps": 24.36,
+            "engine_tps": 31.99,
+            "ttft_ms": 1281.2,
+            "draft_n": 0
+          },
+          {
+            "name": "Python SymPy 4th-order Runge-Kutta stiff ODE",
+            "tokens": 128,
+            "elapsed_s": 5.24,
+            "e2e_tps": 24.44,
+            "engine_tps": 31.99,
+            "ttft_ms": 1263.3,
+            "draft_n": 0
+          },
+          {
+            "name": "Hilbert Matrix Determinant & Condition",
+            "tokens": 128,
+            "elapsed_s": 5.23,
+            "e2e_tps": 24.46,
+            "engine_tps": 31.97,
+            "ttft_ms": 1257.2,
+            "draft_n": 0
+          },
+          {
+            "name": "Cholesky Solve",
+            "tokens": 128,
+            "elapsed_s": 5.45,
+            "e2e_tps": 23.47,
+            "engine_tps": 31.74,
+            "ttft_ms": 1450.0,
+            "draft_n": 0
+          }
+        ]
+      }
     }
   }
 }
