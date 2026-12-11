@@ -1,0 +1,45 @@
+[Unit]
+Description=GPT-OSS 20B Standalone Fast (Dual P100 - No Reasoning - 128k)
+After=network.target homelab-tuning.service disable-acs-p2p.service
+
+[Service]
+TimeoutStopSec=15s
+KillMode=mixed
+SendSIGKILL=yes
+LimitRTPRIO=99
+LimitNICE=-20
+Environment=GOMP_CPU_AFFINITY=0,1,2,3
+Type=simple
+User=mimi
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=CUDA_VISIBLE_DEVICES=1,2
+Environment=GGML_CUDA_GRAPHS_PRE_VOLTA=0
+Environment=GGML_CUDA_P2P_AR_FP16=1
+Environment=LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+ExecStart=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave/build-p100/bin/llama-server \
+  --model /opt/models/phase4/gpt-oss-20b-MXFP4.gguf \
+  --alias gpt-oss-20b \
+  --fit off \
+  --host 0.0.0.0 --port 8002 \
+  -sm tensor \
+  -ngl 99 \
+  -fa on \
+  -c 131072 \
+  -ctk q8_0 -ctv q8_0 \
+  -b 16384 -ub 4096 -np 1 \
+  --cache-prompt --cache-reuse 64 \
+  --jinja \
+  --reasoning-format auto \
+  --reasoning-effort low \
+  --temp 1 --top-p 1.0 --top-k 0 --min-p 0.0 \
+  --repeat-penalty 1.0 \
+  --threads 4 --threads-batch 4 \
+  --prio 2 --prio-batch 2 \
+  --poll 0 --poll-batch 0 \
+  --cache-ram 0 \
+  --no-cache-idle-slots
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

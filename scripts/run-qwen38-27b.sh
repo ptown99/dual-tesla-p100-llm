@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run Qwen 3.8 27B STEM Tutor with P5 Persistent Cooperative Megakernel + MTP
-# Optimized for Dual Tesla P100 (sm_60) with 215k context and Q8_0 KV Cache.
+# Optimized for Dual Tesla P100 (sm_60) with 262k context and Q8_0 KV Cache.
 # Usage:
 #   scripts/run-qwen38-27b.sh /path/to/llama.cpp-p100 /path/to/Qwen3.8-27B-UD-IQ4_XS.gguf [extra args]
 set -euo pipefail
@@ -24,7 +24,7 @@ exec "$LLAMA/build/bin/llama-server" \
   -sm tensor \
   -ngl 999 \
   -fa on \
-  -c 215040 \
+  -c 262144 \
   -ctk q8_0 -ctv q8_0 \
   -b 32768 -ub 1024 -np 1 \
   --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.12 \

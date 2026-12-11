@@ -1,0 +1,53 @@
+[Unit]
+Description=Qwen 3.8 27B np1 (GP100 build: decode-attn + aligned matvec kernels, LLAMA_SPEC_PAD=2, MTP n-max 3, no draft-vocab)
+After=network.target homelab-tuning.service disable-acs-p2p.service
+Conflicts=llama-qwen38-27b-np1.service
+
+[Service]
+TimeoutStopSec=15s
+KillMode=mixed
+SendSIGKILL=yes
+LimitRTPRIO=99
+LimitNICE=-20
+Environment=GOMP_CPU_AFFINITY=0,1,2,3
+Type=simple
+User=mimi
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=LD_LIBRARY_PATH=/opt/p100-llama-experimental/llama.cpp-gp100-45tps/bin
+Environment=LLAMA_SPEC_PAD=2
+Environment=CUDA_VISIBLE_DEVICES=1,2
+Environment=GGML_CUDA_GRAPHS_PRE_VOLTA=8
+Environment=GGML_CUDA_P60_MEGA=0
+Environment=GP100_GDN_FP16=1
+Environment=GP100_CONV_FP16=1
+Environment=GGML_CUDA_P2P_AR_FP16=1
+Environment=GP100_RMAP="5120:4,8704:4,3072:4,2560:4"
+Environment=SPEC_DRAFT_P_MARGIN_MIN=0.10
+Environment=SPEC_DRAFT_P_CUM_MIN=0.25
+Environment=SPEC_DRAFT_P_DEPTH_DECAY=0.03
+ExecStart=/opt/p100-llama-experimental/llama.cpp-gp100-45tps/bin/llama-server \
+  --model /opt/models/phase4/Qwen3.8-27B-Q4_0.gguf \
+  --alias qwen38-27b-np1 \
+  --fit off \
+  --host 0.0.0.0 --port 8002 \
+  -sm tensor \
+  -ngl 999 \
+  -fa on \
+  -c 200000 \
+  -ctk q8_0 -ctv q8_0 \
+  -b 32768 -ub 2084 -np 1 \
+  --spec-type draft-mtp \
+  --spec-draft-n-max 3 \
+  --spec-draft-p-min 0.38 \
+  -ngld 999 -ctkd q8_0 -ctvd q8_0 \
+  --cache-prompt --cache-reuse 64 \
+  --jinja --reasoning-format deepseek --temp 0.0 --top-k 20 --top-p 1.0 --min-p 0.0 \
+  --threads 4 --threads-batch 4 \
+  --prio 2 --prio-batch 2 --prio-draft 2 \
+  --poll 0 --poll-batch 0 --poll-draft 0 \
+  --cache-ram 0
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

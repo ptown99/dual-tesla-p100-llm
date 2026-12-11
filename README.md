@@ -5,10 +5,10 @@
 [![Hardware](https://img.shields.io/badge/Hardware-Dual%20Tesla%20P100%20(32GB%20HBM2)-orange.svg)]()
 [![Megakernel](https://img.shields.io/badge/Kernel-P5%20Cooperative%20Megakernel-red.svg)]()
 [![Speculation](https://img.shields.io/badge/Speculation-MTP%203--Draft%20(58.2%25%20Acc)-brightgreen.svg)]()
-[![Context](https://img.shields.io/badge/Context-215k%20(Q8__0%20KV)-blueviolet.svg)]()
+[![Context](https://img.shields.io/badge/Context-262k%20(Q8__0%20KV)-blueviolet.svg)]()
 [![Models](https://img.shields.io/badge/Models-Qwen%203.8%2027B%20%7C%2035B%20MoE-purple.svg)]()
 
-Turn a pair of **$150 Tesla P100 16GB cards** (32 GB HBM2 total, 732 GB/s physical bandwidth each, 1,464 GB/s aggregate) into an enterprise-grade inference engine capable of running **Qwen 3.8 27B at 46.1+ tokens/second** (57.6+ tok/s peak) and **Qwen 3.8 35B MoE at 82+ tokens/second** across **215k – 256k mega-context windows**.
+Turn a pair of **$150 Tesla P100 16GB cards** (32 GB HBM2 total, 732 GB/s physical bandwidth each, 1,464 GB/s aggregate) into an enterprise-grade inference engine capable of running **Qwen 3.8 27B at 46.1+ tokens/second** (57.6+ tok/s peak) and **Qwen 3.8 35B MoE at 82+ tokens/second** across **256k – 262k mega-context windows**.
 
 ---
 
@@ -56,7 +56,7 @@ Fuses nodes `[60..66]` across all 64 transformer layers into a single persistent
 * On an Intel Xeon E5-2623 v3 (4 physical cores, 8 hyperthreads) pinned via `GOMP_CPU_AFFINITY=0,1,2,3`, setting `--threads-batch 4` matches physical core count and eliminates thread oversubscription context switching, adding an immediate **+1.8 tok/s**.
 
 ### 5. 215k Mega-Context with High-Precision Q8_0 KV Cache
-* Employs `-c 215040` (215k context) with `-ctk q8_0 -ctv q8_0` for zero quantization loss in attention history.
+* Employs `-c 262144` (262k context) with `-ctk q8_0 -ctv q8_0` for zero quantization loss in attention history.
 * Memory footprint: Consumes 12.9 GB per P100, leaving **3,475 MiB free VRAM headroom** per card alongside active RAG microservices (`llama-embed` and `llama-rerank`).
 
 ### 6. PCIe P2P & ACS Bypass (`tuning/`)
