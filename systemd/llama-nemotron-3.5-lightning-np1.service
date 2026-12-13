@@ -18,8 +18,8 @@ Environment=GGML_CUDA_P2P_AR_FP16=1
 Environment=GGML_CUDA_GRAPHS=1
 Environment=GP100_GDN_FP16=1
 Environment=GP100_CONV_FP16=1
-Environment=LD_LIBRARY_PATH=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave/build-p100/bin:/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
-ExecStart=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave/build-p100/bin/llama-server \
+Environment=LD_LIBRARY_PATH=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave-ngram/bin:/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+ExecStart=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave-ngram/bin/llama-server \
   --model /opt/models/phase4/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf \
   --alias nemotron-3.5-lightning-fast \
   --fit off --load-mode none \
@@ -32,7 +32,8 @@ ExecStart=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave/build-p100/b
   --temp 1.0 --top-p 0.95 --top-k 0 --min-p 0.0 --repeat-penalty 1.0 \
   --threads 4 --threads-batch 4 \
   --prio 2 --prio-batch 2 \
-  --poll 0 --poll-batch 0
+  --poll 0 --poll-batch 0 \
+  --spec-type ngram-mod --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-max 4 --spec-ngram-mod-n-min 1
 Restart=on-failure
 RestartSec=3
 

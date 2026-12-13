@@ -87,3 +87,20 @@ Session 8 result: staged GQA-8 decode kernel integrated (fa_gp100_dec8_kernel; G
 Design: coalesced 16-pos K tiles -> smem with next-tile register prefetch; half-warps split dims; 8 warps/SM; half2 QK + per-tile half2 PV folded into fp32; online softmax fp32.
 Standalone: 161 us -> 112 us (exact fp32 variant 132 us); in-ggml perf case 134.7 -> 93.2 us @38960. FA suite 2951/2951. Numerics: mean |dlogp| 0.0062 vs previous build, 0.0092 vs original binary.
 End-to-end @39.6k ctx (server harness, nospec, graphs off): 88.96 -> 90.32 t/s (+1.5%; expected ~4% from 10 layers x 41 us).
+
+## Fused K-quant kernels, "p60 km" (11-12 December 2026)
+
+Patch: `patches/branches/gp100-sage-p60km.patch`. Sage-A1.5 Q4_K_M on 2x P100, layer split, Q8_0 KV. The earlier
+fused kernels only matched Q8_0 weights, so Q4_K_M ran the generic path.
+
+| Step | Change | Measured (t/s) |
+| --- | --- | --- |
+| km | fused GDN, MoE and attention kernels read Q4_K / Q6_K rows | plain decode at T=1.0: 78.1 to 125.4; with them switched off, bit-identical to the old build; fused against generic, mean abs. logprob difference 0.0069 |
+| km2 | fused GQA attention on Q8_0 KV | at 39.7k context, 62.6 to 95.0 |
+| km3 | fused KV quantizer and transforms, bit-identical to the generic ones | at 39.7k context, 98.6 |
+| km4 | output-head kernel; token embedding copied to resident memory | llama-bench 125.4 at depth 0, 105.4 at 39.7k; server, one stream at T=1.0, 119.4 |
+| km5 | multi-token kernels for MTP verification | MTP 137.0 against 122.4 plain at depth 0 (other launch flags than above), but 5-9% slower than plain at 39.5k with production flags |
+| km6 | rollback slots for n-gram drafting | |
+| km7 | large Q6_K head computed in MMVQ-sized column chunks | fixes a crash from a 970 MiB temporary under parallel load |
+
+MTP is left off in the deployed units: it needs a smaller context to fit and slows parallel requests.

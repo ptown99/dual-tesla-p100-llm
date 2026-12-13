@@ -21,6 +21,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 import requests
 import difflib
+import hashlib
 
 # Upstream (router -> llama-server) streams that are currently running: [(client_ip, response, state)]
 _UPSTREAMS = []
@@ -948,6 +949,49 @@ MODELS = {
             }
         }
     },
+    "nemotron-3.5-lightning-multi": {
+        "service": "llama-nemotron-3.5-lightning-multi.service",
+        "name": "Nemotron 3.5 Lightning 30B-A3B [Multiagent main, 512k]",
+        "description": "Main agent of the 5-slot 1M Nemotron server (slot 0).",
+        "categories": ["agent", "code", "reasoning"],
+        "tags": [{"text": "1M unified", "type": "ctx"}, {"text": "5 slots", "type": "engine"}],
+        "aliases": ["nemotron-multi", "homelab/nemotron-3.5-lightning-multi"],
+        "context_tokens": 524288,
+        "port": 8002,
+        "hide_from_tree": False,
+        "compatibility": {"reasoningField": "reasoning_content"},
+        "body": {"temperature": 1.0, "top_p": 0.95, "top_k": 0, "min_p": 0.0, "repeat_penalty": 1.0}
+    },
+    "nemotron-3.5-lightning-multi:slot": {
+        "service": "llama-nemotron-3.5-lightning-multi.service",
+        "name": "Nemotron 3.5 Lightning [Per-Slot Parallel Budget]",
+        "description": "One of up to four parallel subagents sharing the other 512k.",
+        "categories": ["agent", "code", "reasoning"],
+        "tags": [{"text": "1M unified", "type": "ctx"}, {"text": "5 slots", "type": "engine"}],
+        "aliases": ["nemotron-multi-slot", "homelab/nemotron-3.5-lightning-multi:slot"],
+        "dynamic_slot_ctx": True,
+        "reserve_tokens": 524288,
+        "context_tokens": 131072,
+        "port": 8002,
+        "hide_from_tree": False,
+        "compatibility": {"reasoningField": "reasoning_content"},
+        "body": {"temperature": 1.0, "top_p": 0.95, "top_k": 0, "min_p": 0.0, "repeat_penalty": 1.0}
+    },
+    "nemotron-3.5-lightning-multi:deep": {
+        "service": "llama-nemotron-3.5-lightning-multi.service",
+        "name": "Nemotron 3.5 Lightning [Extended Builder Pool]",
+        "description": "A single subagent with the whole 512k builder pool.",
+        "categories": ["agent", "code", "reasoning"],
+        "tags": [{"text": "1M unified", "type": "ctx"}, {"text": "5 slots", "type": "engine"}],
+        "aliases": ["nemotron-multi-deep", "homelab/nemotron-3.5-lightning-multi:deep"],
+        "dynamic_pool_ctx": True,
+        "reserve_tokens": 524288,
+        "context_tokens": 524288,
+        "port": 8002,
+        "hide_from_tree": False,
+        "compatibility": {"reasoningField": "reasoning_content"},
+        "body": {"temperature": 1.0, "top_p": 0.95, "top_k": 0, "min_p": 0.0, "repeat_penalty": 1.0}
+    },
     "sage-a1.5:deep": {
         "service": "llama-sage-a1.5.service",
         "name": "Sage-A1.5 35B-A3B MoE [Extended Builder Pool 256k]",
@@ -1145,6 +1189,7 @@ MODELS = {
 }
 
 DUAL_GPU_SERVICES = [
+    "llama-nemotron-3.5-lightning-multi.service",
     "llama-k2-horizon-7b.service",
     # Primary Max Q4_0 Fleet
     "llama-qwen38-35b-a3b.service",
@@ -1401,7 +1446,7 @@ def ensure_model_active(target_model_key: str) -> bool:
 
         t_start = time.time()
         loaded = False
-        max_wait = 360 if any(k in target_service for k in ["49b", "80b", "70b", "mixtral"]) else 180
+        max_wait = 360 if any(k in target_service for k in ["49b", "80b", "70b", "mixtral", "lightning-multi"]) else 180
         if DRY_RUN:
             max_wait = 3
         while time.time() - t_start < max_wait:
@@ -1699,6 +1744,66 @@ def _read_service_ctx_np(service_name: str):
         return total_c, np_val
     except Exception:
         return None, 1
+
+# Nemotron's recurrent layers cannot rewind: a conversation sent to a slot that does not hold its history is
+# read again from the start. So each conversation keeps its slot (main on 0, subagents on 1..4).
+_NEMO_MODELS = ("nemotron-3.5-lightning-multi", "nemotron-3.5-lightning-multi:slot", "nemotron-3.5-lightning-multi:deep")
+_NEMO_SLOT_OF = {}      # conversation -> builder slot, oldest use first
+_NEMO_MAIN = [None]     # conversation held by slot 0
+_NEMO_LOCK = threading.Lock()
+
+def _conversation_key(messages) -> str:
+    """System prompt plus first user message: fixed for the life of a conversation."""
+    head = []
+    for m in messages or []:
+        role = m.get("role")
+        if role in ("system", "developer", "user"):
+            head.append("%s:%s" % (role, json.dumps(m.get("content"), sort_keys=True)))
+        if role == "user":
+            break
+    return hashlib.sha1("\n".join(head).encode("utf-8", "replace")).hexdigest()
+
+def _busy_slots():
+    try:
+        r = requests.get("http://127.0.0.1:8002/slots", timeout=1)
+        if r.status_code == 200:
+            return {s["id"] for s in r.json() if s.get("is_processing")}
+    except Exception:
+        pass
+    return set()
+
+# Opening line of the OpenCode builder agents' prompt. OpenCode lets the caller override a subagent's
+# model, so the model id alone does not say whether a request comes from a builder.
+_NEMO_BUILDER_MARK = "implementation agent running on Nemotron"
+
+
+def _pick_nemo_slot(model_key: str, req_json: dict) -> int:
+    key = _conversation_key(req_json.get("messages"))
+    with _NEMO_LOCK:
+        busy = _busy_slots()
+        msgs = req_json.get("messages") or []
+        builder = any(m.get("role") in ("system", "developer") and _NEMO_BUILDER_MARK in json.dumps(m.get("content"))
+                      for m in msgs if isinstance(m, dict))
+        if model_key == _NEMO_MODELS[0] and not builder:
+            # slot 0: the main conversation, or a new agentic one. Title and summary calls carry no tools
+            # and never claim it, even when nobody holds it yet.
+            if _NEMO_MAIN[0] == key and 0 not in busy:
+                return 0
+            if key not in _NEMO_SLOT_OF and 0 not in busy and req_json.get("tools"):
+                _NEMO_MAIN[0] = key
+                return 0
+        slot = _NEMO_SLOT_OF.pop(key, None)
+        if slot is None or slot in busy:
+            order = list(_NEMO_SLOT_OF.values())
+            free = [s for s in (1, 2, 3, 4) if s not in busy]
+            if free:  # the free slot whose conversation has been unused longest
+                slot = min(free, key=lambda s: max((i for i, v in enumerate(order) if v == s), default=-1))
+            else:
+                slot = 1 + len(order) % 4
+        for other in [k for k, v in _NEMO_SLOT_OF.items() if v == slot]:
+            del _NEMO_SLOT_OF[other]   # its history is about to be overwritten
+        _NEMO_SLOT_OF[key] = slot
+        return slot
 
 _SAGE_BUILDER_RR = 0
 _SAGE_BUILDER_LOCK = threading.Lock()
@@ -2860,6 +2965,9 @@ body {{ background-color: #0d1117; color: #c9d1d9; margin: 0; padding: 20px; }}
             for k, v in model_cfg.get("body", {}).items():
                 if k not in req_json:
                     req_json[k] = v
+
+            if target_model in _NEMO_MODELS and "id_slot" not in req_json:
+                req_json["id_slot"] = _pick_nemo_slot(target_model, req_json)
 
             # Pin sage-a1.5 main session to slot 0 when idle; spill concurrent requests (e.g. inherited subagents) to slots 1..4
             if target_model == "sage-a1.5" and "id_slot" not in req_json:

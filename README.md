@@ -12,6 +12,19 @@ Turn a pair of **$150 Tesla P100 16GB cards** (32 GB HBM2 total, 732 GB/s physic
 
 ---
 
+## New in December 2026
+
+- **Sage-A1.5 35B (Q4_K_M):** fused kernels for K-quants, plain decode 78 to 125 t/s.
+  [Details](docs/PROGRESS-sage-a1.5-gp100.md), [patch](patches/branches/)
+- **Nemotron 3.5 Lightning 30B:** n-gram drafting, a faster sampler, 1M-context and multi-agent units.
+  [Details](docs/NEMOTRON-3.5-LIGHTNING-gp100.md)
+
+> [!WARNING]
+> **Known issue:** `scripts/build.sh` currently stops at patch `0038`. Patches `0038` onwards were made on a different
+> llama.cpp base from `0001` to `0037`, so they do not apply on top of them. `0001` to `0037` apply cleanly.
+
+---
+
 ## 🚀 Performance Benchmarks
 
 All benchmarks measured on Dual Tesla P100-PCIE-16GB (`sm_60`, Pascal GP100, 16 GB HBM2 each, PCIe 3.0 x16, Tensor Parallelism `-sm tensor`) hosted on an Intel Xeon E5-2623 v3 (4 Cores, 8 Threads @ 3.00 GHz) with persistent RAG microservices (`llama-embed` and `llama-rerank`) active.

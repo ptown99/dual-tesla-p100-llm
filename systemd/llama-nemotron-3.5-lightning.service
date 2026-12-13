@@ -18,8 +18,8 @@ Environment=GGML_CUDA_P2P_AR_FP16=1
 Environment=GGML_CUDA_GRAPHS=1
 Environment=GP100_GDN_FP16=1
 Environment=GP100_CONV_FP16=1
-Environment=LD_LIBRARY_PATH=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave/build-p100/bin:/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
-ExecStart=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave/build-p100/bin/llama-server \
+Environment=LD_LIBRARY_PATH=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave-ngram/bin:/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+ExecStart=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave-ngram/bin/llama-server \
   --model /opt/models/phase4/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf \
   --alias nemotron-3.5-lightning-30b \
   --fit off --load-mode none \

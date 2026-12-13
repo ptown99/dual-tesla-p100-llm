@@ -1,0 +1,42 @@
+[Unit]
+Description=NVIDIA Nemotron 3.5 Lightning 30B-A3B MoE (Dual P100 - curated-tokenweave + ngram rs_seq fix - TP=2 - 1M Q8_0 KV np=1 - ngram-mod 4)
+After=network.target homelab-tuning.service disable-acs-p2p.service
+Conflicts=llama-nemotron-3.5-lightning.service llama-nemotron-3.5-lightning-np1.service llama-sage-a1.5.service llama-sage-a1.5-gp100.service llama-sage-a1.5-gp100-fused.service
+
+[Service]
+TimeoutStopSec=15s
+KillMode=mixed
+SendSIGKILL=yes
+LimitRTPRIO=99
+LimitNICE=-20
+Type=simple
+User=mimi
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=CUDA_VISIBLE_DEVICES=1,2
+Environment=GOMP_CPU_AFFINITY=0,1,2,3
+Environment=GGML_CUDA_GRAPHS_PRE_VOLTA=1
+Environment=GGML_CUDA_P2P_AR_FP16=1
+Environment=GGML_CUDA_GRAPHS=1
+Environment=GP100_GDN_FP16=1
+Environment=GP100_CONV_FP16=1
+Environment=LD_LIBRARY_PATH=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave-ngram/bin:/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+ExecStart=/opt/p100-llama-experimental/llama.cpp-curated-tokenweave-ngram/bin/llama-server \
+  --model /opt/models/phase4/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf \
+  --alias nemotron-3.5-lightning-1m \
+  --fit off --load-mode none \
+  --host 0.0.0.0 --port 8002 \
+  -sm tensor -ngl 999 -fa on \
+  -c 1048576 -ctk q8_0 -ctv q8_0 \
+  -np 1 -b 4096 -ub 1024 \
+  --cache-reuse 256 --cache-ram 0 --no-cache-idle-slots \
+  --jinja --reasoning-format deepseek --reasoning-preserve \
+  --temp 1.0 --top-p 0.95 --top-k 0 --min-p 0.0 --repeat-penalty 1.0 \
+  --threads 4 --threads-batch 4 \
+  --prio 2 --prio-batch 2 \
+  --poll 0 --poll-batch 0 \
+  --spec-type ngram-mod --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-max 4 --spec-ngram-mod-n-min 1
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

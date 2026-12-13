@@ -1,0 +1,41 @@
+[Unit]
+Description=Sage-A1.5 35B-A3B MoE (Dual P100 - fused p60 megakernels for Q4_K_M, layer split, 512k Unified Q8_0 KV np=5, km7 build, n-gram 2 drafts) STAGED
+After=network.target homelab-tuning.service disable-acs-p2p.service
+Conflicts=llama-sage-a1.5.service llama-sage-a1.5-gp100.service
+
+[Service]
+TimeoutStopSec=15s
+KillMode=mixed
+SendSIGKILL=yes
+LimitRTPRIO=99
+LimitNICE=-20
+Type=simple
+User=mimi
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=CUDA_VISIBLE_DEVICES=1,2
+Environment=GOMP_CPU_AFFINITY=0,1,2,3
+Environment=GGML_CUDA_GRAPHS_PRE_VOLTA=1
+Environment=GGML_CUDA_P60_MMVQ=1
+Environment=GGML_CUDA_P60_MEGA=1
+Environment=LD_LIBRARY_PATH=/opt/p100-llama-experimental/llama.cpp-gp100-mega-km/bin:/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+ExecStart=/opt/p100-llama-experimental/llama.cpp-gp100-mega-km/bin/llama-server \
+  --model /opt/models/phase4/Sage-A1.5.i1-Q4_K_M.gguf \
+  --alias sage-a1.5 \
+  --fit off --load-mode none \
+  --host 0.0.0.0 --port 8002 \
+  -sm layer -ts 0.9,1 -ngl 999 -fa on \
+  -c 524288 -ctk q8_0 -ctv q8_0 \
+  -np 5 --kv-unified -b 4096 -ub 512 \
+  --cache-reuse 256 --cache-ram 0 \
+  --jinja --reasoning-format deepseek --reasoning-preserve \
+  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --presence-penalty 1.5 \
+  --spec-type ngram-mod --spec-ngram-mod-n-match 12 \
+  --spec-ngram-mod-n-max 2 --spec-ngram-mod-n-min 1 \
+  --threads 4 --threads-batch 4 \
+  --prio 2 --prio-batch 2 \
+  --poll 0 --poll-batch 0
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

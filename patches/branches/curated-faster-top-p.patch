@@ -1,0 +1,102 @@
+--- a/src/llama-sampler.cpp
++++ b/src/llama-sampler.cpp
+@@ -1538,6 +1538,7 @@
+     const float  p;
+     const size_t min_keep;
+ 
++    std::vector<uint8_t> buf_band;
+     std::vector<llama_token_data> buf_sort;
+ };
+ 
+@@ -1546,6 +1547,79 @@
+     return sctx->get_name();
+ }
+ 
++// Large unsorted input: band the probability mass by distance from the best logit, then sort only the bands
++// that can reach p. The kept prefix is walked exactly as in the general path, which also serves as fallback.
++static bool llama_sampler_top_p_select(llama_sampler_top_p * ctx, llama_token_data_array * cur_p) {
++    constexpr int   nbands    = 256;    // 1/8 logit each below the maximum; the last one takes the rest
++    constexpr float per_logit = 8.0f;
++
++    llama_token_data * data = cur_p->data;
++    const size_t n = cur_p->size;
++
++    float max_l = data[0].logit;
++    for (size_t i = 1; i < n; ++i) {
++        max_l = std::max(max_l, data[i].logit);
++    }
++    if (!std::isfinite(max_l)) {
++        return false;
++    }
++
++    auto band = [max_l](float logit) {
++        const float d = (max_l - logit) * per_logit;
++        return d < (float) (nbands - 1) ? (int) d : nbands - 1;
++    };
++
++    // four histograms: neighbouring tail tokens usually share a band, and one histogram would serialize on it
++    double mass[4][nbands] = {};
++    double total = 0.0;
++    float  sum   = 0.0f;
++    auto & bands = ctx->buf_band;
++    bands.resize(n);
++    for (size_t i = 0; i < n; ++i) {
++        const float pr = expf(data[i].logit - max_l);
++        const int   b  = band(data[i].logit);
++        data[i].p = pr;
++        bands[i]  = (uint8_t) b;
++        sum   += pr;
++        total += pr;
++        mass[i & 3][b] += pr;
++    }
++
++    const double want = (ctx->p + 1e-4) * total;
++    double acc  = 0.0;
++    int    last = 0;
++    for (; last < nbands - 1; ++last) {
++        acc += mass[0][last] + mass[1][last] + mass[2][last] + mass[3][last];
++        if (acc >= want) {
++            break;
++        }
++    }
++
++    auto & buf = ctx->buf_sort;
++    buf.clear();
++    for (size_t i = 0; i < n; ++i) {
++        if (bands[i] <= last) {
++            buf.push_back(data[i]);
++        }
++    }
++    std::sort(buf.begin(), buf.end(), [](const llama_token_data & a, const llama_token_data & b) {
++        return a.logit > b.logit;
++    });
++
++    float cum_sum = 0.0f;
++    for (size_t i = 0; i < buf.size(); ++i) {
++        buf[i].p /= sum;
++        cum_sum += buf[i].p;
++        if (cum_sum >= ctx->p && i + 1 >= ctx->min_keep) {
++            std::copy(buf.begin(), buf.begin() + i + 1, data);
++            cur_p->size   = i + 1;
++            cur_p->sorted = true;
++            return true;
++        }
++    }
++    return false;
++}
++
+ static void llama_sampler_top_p_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
+     auto * ctx = (llama_sampler_top_p *) smpl->ctx;
+ 
+@@ -1553,6 +1627,11 @@
+         return;
+     }
+ 
++    static const bool select_on = getenv("LLAMA_TOP_P_SELECT") == nullptr || atoi(getenv("LLAMA_TOP_P_SELECT")) != 0;
++    if (select_on && !cur_p->sorted && cur_p->size > 1024 && llama_sampler_top_p_select(ctx, cur_p)) {
++        return;
++    }
++
+     llama_sampler_softmax_impl(cur_p, false);
+ 
+     size_t k = cur_p->size;
